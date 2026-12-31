@@ -46,7 +46,7 @@ setup () {
   echo "AGE-SECRET-KEY-EXAMPLE" >"${WORK}/identity.txt"
   # What cron sets, and therefore what the scripts have to cope with.
   export SHELL=/bin/sh
-  # Keeps temporary files, including lock files, inside the test's own directory.
+  # Keeps temporary files inside the test's own directory.
   export TMPDIR=${WORK}
   unset FAIL_STAGE FAIL_CHUNK FAIL_RECEIVE FS_PREFIX AWS_LS_OK AWS_LIST_FAIL \
         AWS_ARCHIVED AWS_HEAD_ERROR AWS_HANG AGE_UNDECRYPTABLE NESTED_SUBVOLS \
@@ -279,14 +279,6 @@ test_snapshot_failure_leaves_nothing_behind () {
   return 0
 }
 
-test_missing_dependency_exits_3 () {
-  PATH="${TESTS_DIR}/stubs:/nonexistent" \
-    "${REPO_DIR}/stream_backup.sh" -r x -b y -p z -e e -c STANDARD -s "${TEST_SUBV}" \
-    >"${WORK}/stdout" 2>"${WORK}/stderr"
-  assert_status "$?" 3 || return 1
-  return 0
-}
-
 # systemd timers pass no SHELL at all, and cron passes /bin/sh: neither must
 # stop a backup, and neither must change how the split filter behaves.
 test_backup_works_without_a_shell_variable () {
@@ -321,9 +313,9 @@ test_running_under_a_non_bash_shell_is_refused () {
   return 0
 }
 
-# check_deps.sh only uses shell builtins, so it can be run with a PATH holding
-# nothing but the stubs, which is the only way to make a command truly absent.
-test_check_deps_reports_a_missing_openssl () {
+# A PATH holding little but the stubs is the only way to make a command truly
+# absent.
+test_a_missing_openssl_exits_3 () {
   local bin="${WORK}/bin"
   mkdir -p "${bin}"
   local stub
@@ -333,10 +325,10 @@ test_check_deps_reports_a_missing_openssl () {
   done
   # The tools with no stub of their own still have to be findable.
   local real
-  for real in split sed; do
+  for real in dirname split sed; do
     ln -s "$(command -v "${real}")" "${bin}/"
   done
-  PATH="${bin}" "${REPO_DIR}/check_deps.sh" >"${WORK}/stdout" 2>"${WORK}/stderr"
+  PATH="${bin}" "${REPO_DIR}/stream_backup.sh" >"${WORK}/stdout" 2>"${WORK}/stderr"
   assert_status "$?" 3 || return 1
   assert_contains "$(cat "${WORK}/stderr")" "openssl" || return 1
   return 0
@@ -819,10 +811,9 @@ run_test "incrementals work on the top-level subvolume"            test_incremen
 run_test "epoch names sharing a prefix stay separate"              test_epoch_names_that_share_a_prefix_stay_separate
 run_test "a failing btrfs send deletes the new snapshot"           test_btrfs_send_failure_is_caught
 run_test "a failing snapshot leaves nothing behind"                test_snapshot_failure_leaves_nothing_behind
-run_test "a missing dependency exits 3"                            test_missing_dependency_exits_3
 run_test "a backup works with no SHELL in the environment"         test_backup_works_without_a_shell_variable
 run_test "running under a non-bash shell is refused"               test_running_under_a_non_bash_shell_is_refused
-run_test "check_deps reports a missing openssl"                    test_check_deps_reports_a_missing_openssl
+run_test "a missing openssl exits 3"                                test_a_missing_openssl_exits_3
 run_test "a failing salt stops the backup"                         test_a_failing_salt_stops_the_backup
 run_test "no arguments prints the usage"                           test_no_arguments_prints_usage
 run_test "an unknown subvolume is an error"                        test_unknown_subvolume_is_an_error

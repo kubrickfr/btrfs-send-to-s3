@@ -42,12 +42,14 @@ case "$1 $2" in
   "send "*)
     shift
     parent=""
+    quiet=""
     while [ $# -gt 1 ]; do
+      [ "$1" = "-q" ] && quiet=1
       [ "$1" = "-p" ] && parent=$2 && shift
       shift
     done
     subvol=$1
-    echo "At subvol ${subvol}" >&2
+    [ -n "${quiet}" ] || echo "At subvol ${subvol}" >&2
     if [ "${FAIL_STAGE}" = send ]; then
       echo "ERROR: cannot find parent subvolume" >&2
       exit 1

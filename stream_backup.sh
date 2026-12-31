@@ -20,18 +20,10 @@ function die () {
   exit "${code}"
 }
 
-# GNU split runs its --filter through $SHELL, which is the login shell of
-# whoever started us and need not even be bash. Pin it to the interpreter
-# running this script so the filter's own error handling behaves predictably.
-SPLIT_SHELL=${BASH:-$(command -v bash)}
-[ -x "${SPLIT_SHELL}" ] || die 3 "command not found: bash (needed by 'split --filter')"
-
-SEND_LOG=""
 NEW_SNAPSHOT=""
 DELETE_PREVIOUS=false
 CHUNK_SIZE="512M"
 SOURCE_EPOCH=""
-SNAPSHOT_FROM_OTHER_EPOCH=false
 
 OPTSTRING=":r:b:p:e:c:s:B:S:d"
 
@@ -119,7 +111,6 @@ fi
 function on_exit () {
   local status=$?
   trap - EXIT ERR INT TERM HUP
-  [ -n "${SEND_LOG}" ] && rm -f -- "${SEND_LOG}"
   [ "${status}" -ne 0 ] || status=1
   if [ -e "${NEW_SNAPSHOT}" ]; then
     echo "Something went wrong, deleting the snapshot this run created" >&2
@@ -159,10 +150,7 @@ function latest_snapshot () {
 # -B a run in one epoch reads a snapshot belonging to another, and with -d a run
 # deletes one. The lock is held by the whole process tree, so a run whose upload
 # is stuck still counts as a run in progress.
-LOCK_DIR=/run/lock
-[ -w "${LOCK_DIR}" ] || LOCK_DIR=${TMPDIR:-/tmp}
-LOCK_NAME=${SUBV%/}
-exec 9>"${LOCK_DIR}/stream_backup${LOCK_NAME//\//_}.lock" || exit 1
+exec 9<"${SUBV}" || exit 1
 flock -n 9 \
   || die 1 "ERROR: another stream_backup.sh run is already working on ${SUBV}. Refusing to run two at once."
 
@@ -194,7 +182,7 @@ if [ -z "${LAST_SNAPSHOT}" ] && [ -n "${SOURCE_EPOCH}" ]; then
   LAST_SNAPSHOT=$(latest_snapshot "${PARENT_DIR}")
   [ -n "${LAST_SNAPSHOT}" ] \
     || die 1 "ERROR: Neither the current epoch nor the branch epoch has an existing snapshot"
-  SNAPSHOT_FROM_OTHER_EPOCH=true
+  DELETE_PREVIOUS=false
 fi
 
 # Restoring replays sequences in the order of these numbers.
@@ -202,7 +190,7 @@ if [ -n "${LAST_SNAPSHOT}" ] && [ "${SEQ}" -le "${LAST_SNAPSHOT}" ]; then
   die 1 "ERROR: sequence ${SEQ} is not newer than the last snapshot (${LAST_SNAPSHOT}): a backup ran this second already, or the clock has gone backwards"
 fi
 
-SEND_ARGS=()
+SEND_ARGS=(-q)
 
 if [ -z "${LAST_SNAPSHOT}" ]; then
   echo "No previous snapshot found for this epoch; making a full backup"
@@ -227,13 +215,10 @@ for ORPHAN in "${EPOCH_DIR}"/*.incomplete; do
 done
 
 # <snapshot>.incomplete exists for as long as the snapshot's upload is not known
-# to have finished. It is a file beside the snapshot because btrfs cannot move a
-# read-only snapshot to another directory.
+# to have finished.
 mkdir -p -- "${EPOCH_DIR}"
 : > "${NEW_SNAPSHOT}.incomplete"
 btrfs subvolume snapshot -r "${SUBV}" "${NEW_SNAPSHOT}" || exit 1
-
-SEND_LOG=$(mktemp) || exit 2
 
 S3_SEQ_URL="s3://${BUCKET}/${PREFIX}/${EPOCH}/${SEQ_SALTED}"
 # Without a size the AWS CLI streams 8MiB parts and hits the 10000 part limit
@@ -242,12 +227,12 @@ S3_SEQ_URL="s3://${BUCKET}/${PREFIX}/${EPOCH}/${SEQ_SALTED}"
 EXPECTED_SIZE=$(numfmt --from=iec "${CHUNK_SIZE^^}" 2>/dev/null) || EXPECTED_SIZE=""
 export RECIPIENTS_FILE S3_SEQ_URL SCLASS EXPECTED_SIZE
 
-# stdout is the backup itself, and btrfs send writes progress as well as errors
-# to stderr, so its stderr goes to a file and is shown only on failure.
-if ! btrfs send "${SEND_ARGS[@]}" 2>"${SEND_LOG}" \
+# stdout is the backup itself. Without -q, btrfs send reports progress on stderr.
+# split runs its --filter through $SHELL, which need not be bash.
+if ! btrfs send "${SEND_ARGS[@]}" \
 	| lz4 \
 	| mbuffer -m 512M -q \
-	| SHELL="${SPLIT_SHELL}" split -b "${CHUNK_SIZE}" --suffix-length 4 --filter \
+	| SHELL="${BASH}" split -b "${CHUNK_SIZE}" --suffix-length 4 --filter \
 	'set -o pipefail
 	 age -R "${RECIPIENTS_FILE}" \
 	   | aws s3 cp - "${S3_SEQ_URL}/${FILE}" --storage-class "${SCLASS}" \
@@ -256,12 +241,8 @@ then
   STATUS=("${PIPESTATUS[@]}")
   echo "ERROR: the backup stream failed (btrfs send=${STATUS[0]} lz4=${STATUS[1]}" \
        "mbuffer=${STATUS[2]} split, age or aws=${STATUS[3]})" >&2
-  cat -- "${SEND_LOG}" >&2
   exit 2
 fi
-
-rm -f -- "${SEND_LOG}"
-SEND_LOG=""
 
 # We only write the subvolume information to S3 at the end, as a marker of completion of the backup
 # having the subvolume information might help debugging tricky situations.
@@ -276,15 +257,9 @@ printf '%s\n' "${SNAPSHOT_INFO}" | age -R "${RECIPIENTS_FILE}" | aws s3 cp - "${
 rm -- "${NEW_SNAPSHOT}.incomplete"
 trap - EXIT ERR INT TERM HUP
 
-# We delete the snapshot from which we made an incremental backup:
-# * If the user asked for it
-# * If there is a previous snapshot in the first place
-# * If the snapshot is not from another epoch
 # The backup is already safe in S3 by now, so failing here is not a failed
 # backup: exit code 4.
-if     [ "${DELETE_PREVIOUS}" == true ] \
-    && [ -n "${LAST_SNAPSHOT}" ] \
-    && [ "${SNAPSHOT_FROM_OTHER_EPOCH}" == false ]; then
+if [ "${DELETE_PREVIOUS}" == true ]; then
   btrfs subvolume delete "${PARENT_PATH}" \
     || die 4 "WARNING: the backup completed and is safe, but ${PARENT_PATH} could not be deleted; snapshots will pile up until this is dealt with"
 fi
