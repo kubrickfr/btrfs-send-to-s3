@@ -35,11 +35,10 @@ sitting in users' buckets:
    `${SUBV}/.stream_backup_<EPOCH>/` is the next run's `btrfs send -p` parent. A snapshot must never
    become eligible as a parent unless its own upload completed — otherwise restore skips its
    markerless sequence and every later increment fails with "cannot find parent subvolume", while
-   the backups keep reporting success. This is why a snapshot is taken in
-   `.stream_backup_<EPOCH>/.incomplete/` and moved out only after the completion marker is uploaded:
-   eligibility is expressed by *where* the snapshot is, and the move is a single rename. Its
-   basename never changes, because `btrfs send` puts it in the stream and `btrfs receive` recreates
-   it under that name.
+   the backups keep reporting success. This is why
+   `<seq>.incomplete` sits beside a snapshot until its completion marker is uploaded. The snapshot
+   itself never moves: btrfs refuses to move a read-only snapshot to another directory, and its
+   basename is in the send stream, which is the name `btrfs receive` recreates it under.
 4. **Stream purity**: stdout of the backup pipeline IS the backup. Diagnostics go to stderr, never
    to the stdout of any pipeline stage. Merging stderr into the stream corrupted real backups once
    already (a130925, reverted in b131551).
@@ -79,8 +78,7 @@ sitting in users' buckets:
 - The mocks cannot cover btrfs's own semantics — how snapshot paths are reported for the various
   mount layouts, or the top-level subvolume (id 5). `sudo ./tests/integration.sh` covers the parts
   that matter on a real filesystem (a loopback image, real btrfs, everything else still stubbed).
-  It needs root, so it is not part of CI: run it by hand before changing how snapshots are created,
-  promoted or chained.
+  CI runs it; run it by hand too before changing how snapshots are created or chained.
 - Run `shellcheck` on anything you modify.
 - Documentation is part of the product: the README's exit-code table and security guidance, and
   everything in `examples/`, are the reference deployment. Change them in the same commit as the

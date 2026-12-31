@@ -7,9 +7,7 @@
 # with only the S3 and encryption side stubbed out. It is what backs the two
 # assumptions the unit tests take on trust:
 #
-#   * moving a read-only snapshot out of the staging directory is a plain
-#     rename, and the snapshot it produces is still usable as the parent of the
-#     next incremental send;
+#   * a completed snapshot is usable as the parent of the next incremental send;
 #   * the top-level subvolume, whose path btrfs reports as "/", is backed up and
 #     restored like any other.
 #
@@ -102,15 +100,12 @@ echo "first" >"${MOUNT}/data/one.txt"
 TEST_NOW=1001 backup -s "${MOUNT}/data" -c STANDARD -e e1 >/dev/null
 report $? "a full backup of a subvolume"
 
-# The promotion is the assumption under test: the snapshot has to have left the
-# staging directory and be a real subvolume where the next run will look.
-[ -d "${MOUNT}/data/.stream_backup_e1/1001" ] \
-  && btrfs subvolume show "${MOUNT}/data/.stream_backup_e1/1001" >/dev/null 2>&1
-report $? "the snapshot was promoted out of .incomplete and is still a subvolume"
+[ -d "${MOUNT}/data/.stream_backup_e1/1001" ] && [ ! -e "${MOUNT}/data/.stream_backup_e1/1001.incomplete" ]
+report $? "the snapshot is marked complete"
 
 echo "second" >"${MOUNT}/data/two.txt"
 TEST_NOW=1002 backup -s "${MOUNT}/data" -c STANDARD -e e1 >"${WORK}/out" 2>&1
-report $? "an incremental backup chained from the promoted snapshot"
+report $? "an incremental backup chained from the first"
 
 # An increment carrying one small file is much smaller than a full copy, which
 # is the observable difference between the two.

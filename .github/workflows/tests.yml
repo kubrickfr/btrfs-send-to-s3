@@ -14,6 +14,10 @@ jobs:
       # itself in a user namespace; here it is simpler to just be root.
       - name: Run the test suite
         run: sudo ./tests/run.sh
+      - name: Run the scripts against a real btrfs filesystem
+        run: |
+          sudo apt-get update && sudo apt-get install -y btrfs-progs
+          sudo ./tests/integration.sh
 
   shellcheck:
     runs-on: ubuntu-latest

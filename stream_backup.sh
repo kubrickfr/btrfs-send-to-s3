@@ -27,7 +27,7 @@ SPLIT_SHELL=${BASH:-$(command -v bash)}
 [ -x "${SPLIT_SHELL}" ] || die 3 "command not found: bash (needed by 'split --filter')"
 
 SEND_LOG=""
-SNAPSHOT_STAGED=""
+NEW_SNAPSHOT=""
 DELETE_PREVIOUS=false
 CHUNK_SIZE="512M"
 SOURCE_EPOCH=""
@@ -113,21 +113,30 @@ EOF
         exit 1
 fi
 
-# Runs however the script ends, including on a signal, until the snapshot is
-# promoted. A snapshot still staged is one whose upload did not finish, and the
-# next run must not be able to chain from it, so it goes.
+# Runs however the script ends, including on a signal, until the backup is
+# complete. The next run must not chain from a snapshot whose upload did not
+# finish, so it goes.
 function on_exit () {
   local status=$?
   trap - EXIT ERR INT TERM HUP
   [ -n "${SEND_LOG}" ] && rm -f -- "${SEND_LOG}"
   [ "${status}" -ne 0 ] || status=1
-  if [ -n "${SNAPSHOT_STAGED}" ] && [ -e "${SNAPSHOT_STAGED}" ]; then
+  if [ -e "${NEW_SNAPSHOT}" ]; then
     echo "Something went wrong, deleting the snapshot this run created" >&2
-    btrfs subvolume delete "${SNAPSHOT_STAGED}" >&2 \
-      || echo "ERROR: could not delete ${SNAPSHOT_STAGED}, remove it by hand" >&2
     status=2
   fi
+  discard_snapshot "${NEW_SNAPSHOT}"
   exit "${status}"
+}
+
+# The .incomplete file goes last, so that a snapshot that cannot be deleted is
+# still never used as a parent.
+function discard_snapshot () {
+  if [ -e "$1" ] && ! btrfs subvolume delete "$1" >&2; then
+    echo "ERROR: could not delete $1, the next backup will try again" >&2
+  else
+    rm -f -- "$1.incomplete"
+  fi
 }
 
 function on_signal () {
@@ -135,14 +144,14 @@ function on_signal () {
   exit 2
 }
 
-# Name of the newest snapshot in a snapshot directory, or nothing. Our
+# Name of the newest complete snapshot in a snapshot directory, or nothing. Our
 # snapshots are named after the second they were taken in, so anything that is
 # not a plain number was not put there by this script.
 function latest_snapshot () {
   local path
   for path in "$1"/*; do
     path=${path##*/}
-    [[ "${path}" == +([0-9]) ]] && printf '%s\n' "${path}"
+    [[ "${path}" == +([0-9]) && ! -e "$1/${path}.incomplete" ]] && printf '%s\n' "${path}"
   done | sort -n | tail -n 1
 }
 
@@ -170,17 +179,12 @@ btrfs subvolume show "${SUBV}" >/dev/null 2>&1 || die 1 "Subvolume not found"
 
 # Snapshots are not recursive: a subvolume nested inside this one is backed up
 # as an empty directory.
-NESTED=$(btrfs subvolume list -o "${SUBV}" 2>/dev/null | grep -v '/\.stream_backup_' || true)
+NESTED=$(btrfs subvolume list -o "${SUBV}" 2>/dev/null | grep -v '[ /]\.stream_backup_' || true)
 [ -z "${NESTED}" ] \
   || printf 'WARNING: nested subvolumes will be backed up as EMPTY directories:\n%s\n' "${NESTED}" >&2
 
 EPOCH_DIR=${SUBV%/}/.stream_backup_${EPOCH}
-# A snapshot is only moved out of here once its upload has completed, so
-# whatever is left in it is unusable, and being in it is what stops
-# latest_snapshot from ever offering it as a parent.
-STAGE_DIR=${EPOCH_DIR}/.incomplete
 NEW_SNAPSHOT=${EPOCH_DIR}/${SEQ}
-SNAPSHOT_STAGED=${STAGE_DIR}/${SEQ}
 
 PARENT_DIR=${EPOCH_DIR}
 LAST_SNAPSHOT=$(latest_snapshot "${EPOCH_DIR}")
@@ -208,7 +212,7 @@ else
   SEND_ARGS+=(-p "${PARENT_PATH}")
 fi
 
-SEND_ARGS+=("${SNAPSHOT_STAGED}")
+SEND_ARGS+=("${NEW_SNAPSHOT}")
 
 trap on_exit EXIT
 trap 'on_signal INT' INT
@@ -216,16 +220,18 @@ trap 'on_signal TERM' TERM
 trap 'on_signal HUP' HUP
 trap 'exit 1' ERR
 
-# Whatever is left in staging was interrupted mid-upload: its sequence has no
-# completion marker, so nothing may ever chain from it.
-for ORPHAN in "${STAGE_DIR}"/*; do
+for ORPHAN in "${EPOCH_DIR}"/*.incomplete; do
   [ -e "${ORPHAN}" ] || continue
-  echo "WARNING: deleting ${ORPHAN}, left behind by an interrupted backup" >&2
-  btrfs subvolume delete "${ORPHAN}" >&2 || echo "WARNING: could not delete ${ORPHAN}, remove it by hand" >&2
+  echo "WARNING: deleting ${ORPHAN%.incomplete}, left behind by an interrupted backup" >&2
+  discard_snapshot "${ORPHAN%.incomplete}"
 done
 
-mkdir -p -- "${STAGE_DIR}"
-btrfs subvolume snapshot -r "${SUBV}" "${SNAPSHOT_STAGED}" || exit 1
+# <snapshot>.incomplete exists for as long as the snapshot's upload is not known
+# to have finished. It is a file beside the snapshot because btrfs cannot move a
+# read-only snapshot to another directory.
+mkdir -p -- "${EPOCH_DIR}"
+: > "${NEW_SNAPSHOT}.incomplete"
+btrfs subvolume snapshot -r "${SUBV}" "${NEW_SNAPSHOT}" || exit 1
 
 SEND_LOG=$(mktemp) || exit 2
 
@@ -259,18 +265,16 @@ SEND_LOG=""
 
 # We only write the subvolume information to S3 at the end, as a marker of completion of the backup
 # having the subvolume information might help debugging tricky situations.
-SNAPSHOT_INFO=$(btrfs subvolume show "${SNAPSHOT_STAGED}")
-[ -n "${SNAPSHOT_INFO}" ] || die 2 "ERROR: btrfs subvolume show ${SNAPSHOT_STAGED} returned nothing"
+SNAPSHOT_INFO=$(btrfs subvolume show "${NEW_SNAPSHOT}")
+[ -n "${SNAPSHOT_INFO}" ] || die 2 "ERROR: btrfs subvolume show ${NEW_SNAPSHOT} returned nothing"
 
 printf '%s\n' "${SNAPSHOT_INFO}" | age -R "${RECIPIENTS_FILE}" | aws s3 cp - "${S3_SEQ_URL}/snapshot_info.dat" \
   || die 2 "ERROR: could not upload the completion marker for ${SEQ_SALTED}"
 
 # The sequence is complete in S3, so this snapshot is now a valid parent for the
-# next run and can leave the staging directory. The backup is done: from here on
-# nothing may touch it, so the traps come off.
-mv -T -- "${SNAPSHOT_STAGED}" "${NEW_SNAPSHOT}"
+# next run. From here on nothing may touch it, so the traps come off.
+rm -- "${NEW_SNAPSHOT}.incomplete"
 trap - EXIT ERR INT TERM HUP
-rmdir -- "${STAGE_DIR}" 2>/dev/null
 
 # We delete the snapshot from which we made an incremental backup:
 # * If the user asked for it

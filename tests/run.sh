@@ -88,9 +88,9 @@ snapshots () {
     2>/dev/null | sed "s|${TEST_SUBV}/||" | grep -E '/[0-9]+$' | LC_ALL=C sort
 }
 
-# Snapshots still in the staging directory, which no run may chain from.
+# Snapshots marked incomplete, which no run may chain from.
 staged () {
-  find "${TEST_SUBV}" -mindepth 3 -maxdepth 3 -type d -path '*/.incomplete/*' \
+  find "${TEST_SUBV}" -mindepth 2 -maxdepth 2 -name '*.incomplete' \
     2>/dev/null | sed "s|${TEST_SUBV}/||" | LC_ALL=C sort
 }
 
@@ -518,7 +518,8 @@ test_a_successful_backup_is_quiet_about_send () {
 test_an_orphaned_snapshot_is_not_used_as_a_parent () {
   backup -c STANDARD -e first || { fail "the first backup failed"; return 1; }
   # What a run killed mid-upload leaves behind.
-  mkdir -p "${TEST_SUBV}/.stream_backup_first/.incomplete/5"
+  mkdir -p "${TEST_SUBV}/.stream_backup_first/5"
+  : >"${TEST_SUBV}/.stream_backup_first/5.incomplete"
   : >"${LOG}"
 
   TEST_NOW=6 backup -c STANDARD -e first
@@ -529,6 +530,17 @@ test_an_orphaned_snapshot_is_not_used_as_a_parent () {
   assert_equal "$(staged)" "" || return 1
   assert_equal "$(snapshots)" ".stream_backup_first/1
 .stream_backup_first/6" || return 1
+  return 0
+}
+
+test_an_orphan_in_the_branch_epoch_is_not_used_as_a_parent () {
+  backup -c STANDARD -e monthly || { fail "the first backup failed"; return 1; }
+  mkdir -p "${TEST_SUBV}/.stream_backup_monthly/5"
+  : >"${TEST_SUBV}/.stream_backup_monthly/5.incomplete"
+
+  TEST_NOW=6 backup -c STANDARD -e daily -B monthly
+  assert_status "$?" 0 || return 1
+  assert_contains "$(actions)" "SENT: 6 parent=1" || return 1
   return 0
 }
 
@@ -835,6 +847,7 @@ run_test "a successful backup is quiet about send"                 test_a_succes
 
 echo "Running the interrupted backup tests"
 run_test "an orphaned snapshot is not used as a parent"            test_an_orphaned_snapshot_is_not_used_as_a_parent
+run_test "an orphan in the branch epoch is not used as a parent"   test_an_orphan_in_the_branch_epoch_is_not_used_as_a_parent
 run_test "a terminated backup leaves nothing behind"               test_a_terminated_backup_leaves_nothing_behind
 run_test "a failed tidy up keeps the backup"                       test_a_failed_tidy_up_keeps_the_backup
 
