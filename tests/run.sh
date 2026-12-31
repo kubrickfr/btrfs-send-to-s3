@@ -670,17 +670,26 @@ test_restore_replays_every_sequence_in_order () {
 test_restore_skips_a_sequence_with_no_valid_marker () {
   backup -c STANDARD -e first || { fail "the first backup failed"; return 1; }
   TEST_NOW=2 backup -c STANDARD -e first || { fail "the second backup failed"; return 1; }
-  # Make the last sequence's marker undecryptable, the way a sequence whose
-  # upload was interrupted before the marker looks.
-  printf 'GARBAGE' >"${S3ROOT}/${BUCKET}/${PREFIX}/first/2_00000000deadbeef/snapshot_info.dat"
+  # What a backup interrupted before its last upload looks like.
+  rm "${S3ROOT}/${BUCKET}/${PREFIX}/first/2_00000000deadbeef/snapshot_info.dat"
   mkdir -p "${WORK}/dest"
   : >"${LOG}"
 
-  AGE_UNDECRYPTABLE=GARBAGE restore -e first -s "${WORK}/dest"
-  local status=$?
-  assert_status "${status}" 0 || return 1
-  assert_equal "$(grep '^RECEIVED: ' "${LOG}" | sed 's|^RECEIVED: ||' | tr '\n' ' ')" "1 " || return 1
+  restore -e first -s "${WORK}/dest"
+  assert_status "$?" 0 || return 1
+  assert_equal "$(grep '^RECEIVED: ' "${LOG}")" "RECEIVED: 1" || return 1
   assert_contains "$(cat "${WORK}/stderr")" "WARNING" || return 1
+  return 0
+}
+
+test_restore_reports_a_marker_it_cannot_read () {
+  backup -c STANDARD -e first || { fail "the first backup failed"; return 1; }
+  TEST_NOW=2 backup -c STANDARD -e first || { fail "the second backup failed"; return 1; }
+  printf 'GARBAGE' >"${S3ROOT}/${BUCKET}/${PREFIX}/first/2_00000000deadbeef/snapshot_info.dat"
+  mkdir -p "${WORK}/dest"
+
+  AGE_UNDECRYPTABLE=GARBAGE restore -e first -s "${WORK}/dest"
+  assert_status "$?" 2 || return 1
   return 0
 }
 
@@ -701,7 +710,7 @@ test_restore_deletes_previous_snapshots_with_d () {
 #
 # Every sequence is an increment on the one before it, so a restore that fails
 # half way has to stop, say so, and leave the last good snapshot alone: that
-# snapshot is the parent the retry will need.
+# snapshot is all there is of the data so far.
 
 restore_three_sequences () {
   backup -c STANDARD -e first || return 1
@@ -718,8 +727,8 @@ test_a_failed_receive_stops_the_restore () {
   local status=$?
   assert_status "${status}" 2 || return 1
   assert_equal "$(grep -c '^RECEIVED: ' "${LOG}")" "1" || return 1
-  # The snapshot that did restore has to survive: it is what the next attempt
-  # will chain from.
+  # The snapshot that did restore has to survive: it is all
+  # there is of the data so far.
   assert_equal "$(ls "${WORK}/dest")" "1" || return 1
   assert_contains "$(cat "${WORK}/stdout")" "restored in: ${WORK}/dest/1" || return 1
   return 0
@@ -850,6 +859,7 @@ run_test "a second backup in the same second is refused"           test_a_second
 echo "Running the restore tests"
 run_test "restore replays every sequence in order"                 test_restore_replays_every_sequence_in_order
 run_test "restore skips a sequence with no valid marker"           test_restore_skips_a_sequence_with_no_valid_marker
+run_test "restore reports a marker it cannot read"                 test_restore_reports_a_marker_it_cannot_read
 run_test "restore -d keeps only the last snapshot"                 test_restore_deletes_previous_snapshots_with_d
 run_test "restore without arguments prints the usage"              test_restore_without_arguments_prints_usage
 

@@ -86,7 +86,7 @@ case "$1 $2" in
       echo "ERROR: cannot find parent subvolume ${parent}" >&2
       exit 1
     fi
-    mkdir -p -- "${dest}/${name}"
+    mkdir -- "${dest}/${name}" || exit 1
     log "RECEIVED: ${name}"
     exit 0
     ;;

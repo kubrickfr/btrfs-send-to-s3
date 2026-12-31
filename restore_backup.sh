@@ -148,12 +148,15 @@ for SEQ_PREFIX in "${SEQ_PREFIXES[@]}"; do
   # the restored snapshot
   SEQ_NAME=$(printf '%s' "${SEQ_PREFIX}" | sed 's/.*\/\([^_\/]\+\)_[0-9a-f]*\/$/\1/')
 
-  if ! aws s3 cp "s3://${BUCKET}/${SEQ_PREFIX}snapshot_info.dat" - 2>/dev/null \
-       | age -d -i "${IDENTITY_FILE}" >/dev/null; then
+  if ! MARKER_ERROR=$( { aws s3 cp "s3://${BUCKET}/${SEQ_PREFIX}snapshot_info.dat" - \
+                           | age -d -i "${IDENTITY_FILE}" >/dev/null; } 2>&1 ); then
     echo "    WARNING: ${SEQ_PREFIX} skipped.
     This is harmless if an incremental backup failed and the backup script handled it gracefully.
     This can also be due to an unexpected file being present in the S3 bucket.
-    However, if the next snapshot depends on this one, this is the end of it." >&2
+    However, if the next snapshot depends on this one, this is the end of it.
+${MARKER_ERROR}" >&2
+    # Only a missing marker means a backup that never finished.
+    [[ "${MARKER_ERROR}" == *"(404)"* ]] || EXIT_CODE=2
     continue
   fi
 
@@ -161,7 +164,7 @@ for SEQ_PREFIX in "${SEQ_PREFIXES[@]}"; do
   if ! fetch_chunks "${SEQ_PREFIX}" | mbuffer -m 1G -q | lz4 -d | btrfs receive "${DEST}"; then
     STATUS=("${PIPESTATUS[@]}")
     echo "ERROR: restoring ${SEQ_PREFIX} failed (chunks=${STATUS[0]} mbuffer=${STATUS[1]} lz4=${STATUS[2]} btrfs receive=${STATUS[3]})" >&2
-    echo "       You may have to delete a partly received ${DEST%/}/${SEQ_NAME} before trying again." >&2
+    echo "       Trying again starts from the first sequence: delete what this epoch left in ${DEST%/} first." >&2
     [ "${STATUS[0]}" -eq 4 ] && EXIT_CODE=4 || EXIT_CODE=2
     # Every later sequence is an increment on this one.
     break

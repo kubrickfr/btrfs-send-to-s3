@@ -34,7 +34,7 @@ done
 TESTS_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 REPO_DIR=$(dirname -- "${TESTS_DIR}")
 
-WORK=$(mktemp -d)
+WORK=$(mktemp -d) || exit 1
 MOUNT=${WORK}/mnt
 IMAGE=${WORK}/btrfs.img
 LOOP=""
@@ -80,7 +80,7 @@ echo "AGE-SECRET-KEY-EXAMPLE" >"${WORK}/identity.txt"
 truncate -s 2G "${IMAGE}"
 LOOP=$(losetup --find --show "${IMAGE}")
 mkfs.btrfs -q "${LOOP}"
-mount "${LOOP}" "${MOUNT}"
+mount "${LOOP}" "${MOUNT}" || exit 1
 
 backup () {
   "${REPO_DIR}/stream_backup.sh" \

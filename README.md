@@ -21,7 +21,7 @@ As such if you want to change the format (compression, encryption, file containe
 
 Only one backup runs at a time per subvolume, whatever the epoch: a run takes an exclusive lock on the subvolume and gives up with a return value of 1 if another already holds it. Two runs at once could otherwise pick the same parent snapshot and produce two branches of the same chain, which restores badly. Backups are also refused if the clock has gone backwards since the last snapshot, because restoring replays the sequences in numerical order.
 
-Snapshots live in `.stream_backup_<epoch>/` inside the subvolume, named after the second they were taken in. While it is being uploaded, a `<snapshot>.incomplete` file sits beside it, removed only once every chunk *and* the completion marker have reached S3. That is what makes an interrupted backup safe: the next run can only ever chain from a snapshot whose upload finished, because a sequence with no completion marker is skipped when restoring, and anything chained from it could not be restored either. A snapshot still marked incomplete at the start of a run is reported and deleted.
+Snapshots live in `.stream_backup_<epoch>/` inside the subvolume, named after the second they were taken in. While it is being uploaded, a `<snapshot>.incomplete` file sits beside it, removed only once every chunk *and* the completion marker have reached S3. That is what makes an interrupted backup safe: the next run can only ever chain from a snapshot whose upload finished, because a sequence with no completion marker is skipped when restoring, and anything chained from it could not be restored either. A snapshot still marked incomplete at the start of a run is reported and deleted. A restored snapshot contains its own `.incomplete` file, which is normal.
 
 # Return values
 
@@ -37,9 +37,9 @@ It is important that you check the return value of these scripts for proper moni
 
 ## restore_backup.sh
 
-* 0: every sequence of the epoch was restored
+* 0: every completed sequence of the epoch was restored
 * 1: a "usage" error, or the epoch could not be listed, or it holds no backup
-* 2: the restore stopped part way. The last snapshot that *was* restored is named at the end of the output, and is the one a new attempt will carry on from
+* 2: the restore stopped part way, or a completion marker could not be read. The last snapshot that *was* restored is named at the end of the output. A new attempt starts again from the first sequence, and btrfs will not receive a snapshot that already exists, so first delete the ones this epoch left in the destination (but keep those of the epoch it branches from)
 * 3: a required dependency is not installed
 * 4: the restore stopped because objects are still in Glacier or Deep Archive and have to be copied to S3 Standard first
 
@@ -55,7 +55,7 @@ The backup cannot do without s3:PutObject, and that permission alone is enough t
 
 Unguessable names are worth having, but treat them as defence in depth rather than as the control: the name of the object being written is visible in the process list for as long as the upload runs. The control is on the bucket, and costs these scripts nothing:
 
-* **Enable versioning**, and grant s3:DeleteObjectVersion to nobody. An overwrite then only adds a version, and the original object is still there.
+* **Enable versioning**, and grant s3:DeleteObjectVersion to nobody. An overwrite then only adds a version, and the original object is still there. Expiring an object then only hides it: you also need a lifecycle rule for noncurrent versions, which the example CloudFormation template does not create.
 * For a stronger guarantee, **S3 Object Lock** in compliance mode makes objects genuinely immutable until they expire — including to you, so read up on it before turning it on.
 
 You'll need to create a different role for restoring a backup, that has no s3:PutObject permission, but s3:GetObject and s3:ListBucket.
