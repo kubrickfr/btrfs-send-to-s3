@@ -15,6 +15,8 @@ Minimal bash tooling that streams incremental btrfs snapshots to S3, encrypted c
 Design goal (see README): **small and auditable beats featureful**. No custom file formats, no
 metadata database — all state lives in btrfs snapshot naming on disk and S3 key naming
 conventions. Keep it that way: plain bash, and no new runtime dependencies without a good reason.
+A fix that adds machinery for a case that will not happen on one admin's server is a bad fix: say so
+instead, and look for the version of the change that removes code.
 
 ## Invariants — do not break
 
@@ -35,8 +37,7 @@ sitting in users' buckets:
    `${SUBV}/.stream_backup_<EPOCH>/` is the next run's `btrfs send -p` parent. A snapshot must never
    become eligible as a parent unless its own upload completed — otherwise restore skips its
    markerless sequence and every later increment fails with "cannot find parent subvolume", while
-   the backups keep reporting success. This is why
-   `<seq>.incomplete` sits beside a snapshot until its completion marker is uploaded. The snapshot
+   the backups keep reporting success. This is why `<seq>.incomplete` sits beside a snapshot until its completion marker is uploaded. The snapshot
    itself never moves: btrfs refuses to move a read-only snapshot to another directory, and its
    basename is in the send stream, which is the name `btrfs receive` recreates it under.
 4. **Stream purity**: stdout of the backup pipeline IS the backup. Diagnostics go to stderr, never
@@ -74,16 +75,45 @@ sitting in users' buckets:
 - Tests assert **exit status *and* resulting state** (which keys were uploaded, in what order, and
   which snapshots survive). The bug class this project has to defend against is "reported success,
   wrong state", which an exit-code-only assertion cannot catch.
-- Never run the real scripts against a real filesystem or real AWS while developing.
-- The mocks cannot cover btrfs's own semantics — how snapshot paths are reported for the various
+- Develop against throwaway resources only: a loopback filesystem, and for S3 a scratch bucket with a
+  user limited to it. Never the owner's backups or bucket.
+- **Passing mocks prove nothing about btrfs or S3.** All of them once passed on a version whose every
+  real backup would have failed. The mocks cannot cover btrfs's own semantics — how snapshot paths are reported for the various
   mount layouts, or the top-level subvolume (id 5). `sudo ./tests/integration.sh` covers the parts
   that matter on a real filesystem (a loopback image, real btrfs, everything else still stubbed).
   CI runs it; run it by hand too before changing how snapshots are created or chained.
+- On a Mac, run both suites on the committed tree in a Linux VM (`colima start`):
+
+  ```
+  git archive HEAD | docker run --rm -i --privileged -v /dev:/dev debian:trixie-slim sh -c '
+    mkdir /repo && tar x -C /repo && cd /repo && apt-get -qq update &&
+    apt-get -qq install -y btrfs-progs procps >/dev/null 2>&1 &&
+    ./tests/run.sh && ./tests/integration.sh'
+  ```
+
+- To prove a chain restores, restore it onto an **empty, separate filesystem**. On the source
+  filesystem `btrfs receive` can find the original snapshot by UUID and use it as the parent, which
+  hides a broken chain. `tests/integration.sh` still restores onto the source filesystem.
+- With real S3, IAM policy changes can take minutes to apply: wait for them before reading a result.
 - Run `shellcheck` on anything you modify.
 - Documentation is part of the product: the README's exit-code table and security guidance, and
   everything in `examples/`, are the reference deployment. Change them in the same commit as the
   behaviour they describe.
 - `examples/aws/expire-old-backups.cfn.yaml`'s Lambda **replaces** the bucket's entire lifecycle
   configuration on every run — keep that in mind before adding lifecycle advice anywhere else.
-- Commit style: short imperative subject lines, no prefixes; PRs are squash-merged with `(#N)`
-  appended.
+- **Comments describe the code as it is**, for someone who never saw the previous version. Why a
+  change was made goes in the commit message.
+- Commit style: short imperative subject lines, no prefixes. Prefer one PR of separate commits to a
+  stack of PRs.
+
+## Known gaps
+
+- Restoring from Glacier has never been tested end to end.
+- The example crontab deletes the previous epochs' local snapshots an hour before the backup that
+  replaces them.
+- If the first backup of a monthly epoch fails, nothing retries it, and every daily branched from it
+  fails until it is run by hand.
+- `examples/README.md`: the batch restore command contains someone else's manifest ETag, `EXPEDITED`
+  is not a tier S3 Batch Operations accepts, and the inventory filter ignores `STORAGE_CLASS` and so
+  skips `GLACIER` objects.
+- No example has an `AbortIncompleteMultipartUpload` rule, so interrupted uploads are billed forever.
