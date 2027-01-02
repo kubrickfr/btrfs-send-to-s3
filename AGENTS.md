@@ -108,7 +108,6 @@ sitting in users' buckets:
 
 ## Known gaps
 
-- Restoring from Glacier has never been tested end to end.
 - The example crontab deletes the previous epochs' local snapshots an hour before the backup that
   replaces them.
 - If the first backup of a monthly epoch fails, nothing retries it, and every daily branched from it
